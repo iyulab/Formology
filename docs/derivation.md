@@ -394,23 +394,44 @@ CREATE TABLE qc_request_items (
 
 **고른 항목만 행이 됩니다.** 위 양식에서 외관검사·치수검사 두 행이 생기고, 체크하지 않은 중량검사는 행이 되지 않습니다. "고르지 않음"을 `false` 행으로 저장하지 않습니다 — 아무것도 고르지 않은 문서는 행이 0개이고, 그것이 "고른 것이 없다"는 답입니다([결측 규칙](#결측-규칙--답이-없다에는-종류가-있다)).
 
-#### "참조:" 칸 → 최신 버전으로의 FK  *(규칙 4)*
+#### "참조:" 칸 → 판과 무관한 행으로의 FK  *(규칙 4)*
 
 ```sql
+-- 작업표준 하나 = 한 행. 판이 바뀌어도 이 행은 그대로다
 CREATE TABLE work_standards (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  product_id UUID NOT NULL,
-  version VARCHAR(20) NOT NULL,
-  is_latest BOOLEAN DEFAULT false,
-  effective_date DATE NOT NULL,
-  supersedes_id UUID,                -- 이전 버전 참조
-  FOREIGN KEY (supersedes_id) REFERENCES work_standards(id),
-  UNIQUE (product_id, version)
+  product_id UUID NOT NULL UNIQUE,
+  FOREIGN KEY (product_id) REFERENCES products(id)
 );
 
-CREATE VIEW latest_work_standards AS
-SELECT * FROM work_standards WHERE is_latest = true;
+-- 판 하나 = 한 행
+CREATE TABLE work_standard_versions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  work_standard_id UUID NOT NULL,
+  version VARCHAR(20) NOT NULL,
+  is_latest BOOLEAN NOT NULL DEFAULT false,
+  effective_date DATE NOT NULL,
+  FOREIGN KEY (work_standard_id) REFERENCES work_standards(id),
+  UNIQUE (work_standard_id, version)
+);
+
+-- 최신 판은 작업표준마다 많아야 하나
+CREATE UNIQUE INDEX one_latest_version ON work_standard_versions (work_standard_id) WHERE is_latest;
+
+-- 참조하는 쪽은 판이 아니라 작업표준을 가리킨다
+CREATE TABLE work_orders (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  work_standard_id UUID NOT NULL,
+  FOREIGN KEY (work_standard_id) REFERENCES work_standards(id)
+);
+
+-- 읽을 때 최신 판에 닿는다: 새 판이 나오면 작업지시서를 고치지 않아도 답이 따라간다
+SELECT o.id, v.version, v.effective_date
+FROM work_orders o
+JOIN work_standard_versions v ON v.work_standard_id = o.work_standard_id AND v.is_latest;
 ```
+
+**어느 행을 가리키느냐가 결합을 정합니다.** 참조하는 쪽이 `work_standard_versions.id` 를 가리키면 새 판이 나와도 옛 판에 머뭅니다 — «지금 참»을 읽는 참조가 아니라 판 하나를 못 박은 것입니다.
 
 #### "붙임:" 칸 → 파일 테이블  *(규칙 5 — 파일인 경우)*
 
@@ -531,13 +552,11 @@ CREATE TABLE qc_request_attachments (
 );
 ```
 
-### 2.7 정규화는 따라온다
+### 2.7 정규화와의 관계
 
-Section-Field 구조가 명확하면 정규화는 자연스럽게 따라옵니다:
+되풀이되는 행(Child Section)은 별도 엔티티로 갈라지고, 고르는 칸(Selection Field)과 참조 칸은 마스터를 FK로 가리킵니다. 그래서 되풀이 묶음과 마스터 값의 되적기 같은 흔한 중복은 줄어듭니다.
 
-- **1NF**: Child Section 발견 → 별도 Entity로 분리 → 원자성 자동 달성
-- **2NF**: Selection Field 발견 → FK로 마스터 참조 → 부분 종속 제거
-- **3NF**: Reference Section 발견 → FK로 연결 → 이행 종속 제거
+**정규형을 보장하지는 않습니다.** 서식에서 도출한 엔티티가 몇 정규형인지는 속성 사이의 종속을 따로 보아야 알 수 있습니다. 또 붙임(규칙 5)은 원본의 값을 일부러 겹쳐 둡니다. [2.5](#25-관계와-시간-결합의-구현)의 `product_name`은 정규화가 덜 된 것이 아니라 그때의 값을 남긴 것입니다.
 
 ### 2.8 전통 방식과의 차이
 
